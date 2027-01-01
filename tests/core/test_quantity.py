@@ -1,7 +1,7 @@
 import pytest
 from fractions import Fraction as F
 from shopping_list.core.quantity import parse_quantity, QuantityError, QUANTITY_ERROR_MESSAGE
-from shopping_list.core.quantity import format_quantity
+from shopping_list.core.quantity import format_decimal, format_quantity
 
 @pytest.mark.parametrize("text,expected", [
     ("2", F(2)), ("0.5", F(1, 2)), (".5", F(1, 2)), ("1/2", F(1, 2)),
@@ -47,3 +47,10 @@ def test_format_quantity(q, text):
 ])
 def test_format_quantity_exact(q, text):
     assert format_quantity(q, exact=True) == text
+
+
+@pytest.mark.parametrize("q,text", [
+    (F(44), "44"), (F(5, 4), "1.25"), (F(2), "2"), (F(1, 2), "0.5"),
+    (F(1, 100), "0.01"), (F(999), "999")])
+def test_format_decimal(q, text):
+    assert format_decimal(q) == text
