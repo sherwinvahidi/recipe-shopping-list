@@ -10,7 +10,7 @@ def R(name, *ings): return Recipe(name, 2, list(ings))
 def S(recipe, target=None):
     return Selection(recipe, recipe.servings if target is None else target)
 def texts(recipes): return [format_line(l) for l in build_shopping_list([S(r) for r in recipes])]
-def L(name, q, unit): return ShoppingLine((name, unit), name, q, unit, ("A",), q)
+def L(name, q, unit, approx=False): return ShoppingLine((name, unit), name, q, unit, ("A",), q, approx)
 
 def test_template_pancakes_alone():
     pancakes = parse_csv_text(TEMPLATE_CSV).to_recipes()[0]
@@ -21,7 +21,7 @@ def test_same_name_and_unit_merge_across_case_and_alias():
     lines = build_shopping_list([S(R("A", I("olive oil", F(2), "tbsp"))),
                                  S(R("B", I("Olive Oil", F(1), "tablespoon")))])
     assert [format_line(l) for l in lines] == ["olive oil — 3 tbsp"]
-    assert lines[0].key == ("olive oil", "tbsp") and lines[0].sources == ("A", "B")
+    assert lines[0].key == ("olive oil", "volume") and lines[0].sources == ("A", "B")
 
 def test_plural_forms_merge_first_spelling_wins():
     assert texts([R("A", I("onions", F(2), None)), R("B", I("onion", F(1), None))]) == ["onions — 3"]
@@ -30,9 +30,11 @@ def test_more_specific_name_stays_separate():
     assert texts([R("A", I("yellow onion", F(1), None)), R("B", I("onion", F(1), None))]) == [
         "onion — 1", "yellow onion — 1"]
 
-def test_different_units_stay_separate():
-    assert texts([R("A", I("milk", F(1), "cup")), R("B", I("milk", F(4), "tbsp"))]) == [
-        "milk — 1 cup", "milk — 4 tbsp"]
+def test_different_units_same_dimension_merge():
+    lines = build_shopping_list([S(R("A", I("milk", F(1), "cup"))),
+                                 S(R("B", I("milk", F(4), "tbsp")))])
+    assert [format_line(l) for l in lines] == ["milk — 1¼ cups"]
+    assert lines[0].key == ("milk", "volume") and not lines[0].approximate
 
 def test_counted_and_unit_never_merge():
     assert texts([R("A", I("garlic", F(2), None)), R("B", I("garlic", F(4), "clove"))]) == [
@@ -41,12 +43,14 @@ def test_counted_and_unit_never_merge():
 def test_to_taste_absorbed_into_quantified_line():
     lines = build_shopping_list([S(R("A", I("salt", None, None))), S(R("B", I("Salt", F(1), "tsp")))])
     assert [format_line(l) for l in lines] == ["salt — 1 tsp"]
-    assert lines[0].key == ("salt", "tsp") and lines[0].sources == ("A", "B")
+    assert lines[0].key == ("salt", "volume") and lines[0].sources == ("A", "B")
 
-def test_to_taste_absorbed_into_first_in_sort_order():
-    lines = build_shopping_list([S(R("A", I("milk", F(4), "tbsp"), I("milk", F(1), "cup"))),
-                                 S(R("B", I("milk", None, None)))])
-    assert [(l.unit, l.sources) for l in lines] == [("cup", ("A", "B")), ("tbsp", ("A",))]
+def test_to_taste_prefers_volume_line_over_mass():
+    lines = build_shopping_list([
+        S(R("A", I("milk", F(4), "oz"), I("milk", F(1), "cup"))),
+        S(R("B", I("milk", None, None)))])
+    assert [(l.key, l.sources) for l in lines] == [
+        (("milk", "volume"), ("A", "B")), (("milk", "mass"), ("A",))]
 
 def test_to_taste_only_entries_become_one_line():
     lines = build_shopping_list([S(R("A", I("pepper", None, None))), S(R("B", I("Pepper", None, "pinch")))])
@@ -127,7 +131,7 @@ def test_scale_factor_is_exact_fraction():
 
 
 def test_extreme_target_servings_stay_exact():
-    big = Recipe("Big", 999, [I("flour", F(1, 3), "cup")])
+    big = Recipe("Big", 999, [I("flour", F(1, 3), "scoop")])
     single = Recipe("Single", 1, [I("egg", F(1), None)])
     assert build_shopping_list([S(big, 1)])[0].quantity == F(1, 2997)
     egg = build_shopping_list([S(single, 999)])[0]
@@ -188,3 +192,72 @@ def test_scaled_recipe_to_taste_still_absorbs():
     lines = build_shopping_list([S(a), S(b, 4)])
     assert [format_line(l) for l in lines] == ["salt — 2 tsp"]
     assert lines[0].sources == ("A", "B")
+
+
+def test_same_dimension_merges_across_us_and_metric_with_approximation():
+    lines = build_shopping_list([S(R("A", I("milk", F(1), "cup"))),
+                                 S(R("B", I("milk", F(100), "ml")))])
+    assert [format_line(l) for l in lines] == ["milk — ≈ 1⅜ cups"]
+    assert lines[0].approximate and lines[0].key == ("milk", "volume")
+
+
+def test_acceptance_examples_end_to_end():
+    assert texts([R("A", I("baking powder", F(6), "tsp"))]) == ["baking powder — 2 tbsp"]
+    assert texts([R("A", I("baking powder", F(5), "tsp"))]) == ["baking powder — 5 tsp"]
+    assert texts([R("A", I("spaghetti", F(200), "g"))]) == ["spaghetti — ≈ 7 oz"]
+
+
+def test_volume_and_mass_of_same_ingredient_stay_separate():
+    lines = build_shopping_list([S(R("A", I("flour", F(2), "cup"), I("flour", F(200), "g")))])
+    assert [(l.key, format_line(l), l.approximate) for l in lines] == [
+        (("flour", "volume"), "flour — 2 cups", False),
+        (("flour", "mass"), "flour — ≈ 7 oz", True)]
+
+
+def test_metric_system_output_and_approximation_flag():
+    sugar = build_shopping_list([S(R("A", I("sugar", F(500), "g"))),
+                                 S(R("B", I("sugar", F(750), "g")))], system="metric")
+    assert [format_line(l) for l in sugar] == ["sugar — 1.25 kg"] and not sugar[0].approximate
+    oil = build_shopping_list([S(R("A", I("olive oil", F(3), "tbsp")))], system="metric")
+    assert [format_line(l) for l in oil] == ["olive oil — ≈ 44 ml"]
+    assert oil[0].approximate and oil[0].key == ("olive oil", "volume")
+
+
+def test_unknown_units_never_convert_or_reduce():
+    lines = build_shopping_list([S(R("A", I("garlic", F(4), "clove")))], system="metric")
+    assert [format_line(l) for l in lines] == ["garlic — 4 clove"]
+    assert not lines[0].approximate and lines[0].key == ("garlic", "clove")
+
+
+def test_to_taste_prefers_mass_over_counted():
+    lines = build_shopping_list([
+        S(R("A", I("egg", F(1), None), I("egg", F(2), "oz"))),
+        S(R("B", I("egg", None, None)))])
+    by_key = {l.key: l for l in lines}
+    assert by_key[("egg", "mass")].sources == ("A", "B")
+    assert by_key[("egg", None)].sources == ("A",)
+
+
+def test_to_taste_prefers_counted_over_unknown_unit():
+    lines = build_shopping_list([
+        S(R("A", I("garlic", F(2), None), I("garlic", F(1), "clove"))),
+        S(R("B", I("garlic", None, None)))])
+    by_key = {l.key: l for l in lines}
+    assert by_key[("garlic", None)].sources == ("A", "B")
+    assert by_key[("garlic", "clove")].sources == ("A",)
+
+
+def test_invalid_system_raises():
+    with pytest.raises(ValueError):
+        build_shopping_list([], system="imperial")
+
+
+@pytest.mark.parametrize("line,text", [
+    (L("milk", F(1), "cup", True), "milk — ≈ 1 cup"),
+    (L("milk", F(5, 4), "cup", True), "milk — ≈ 1¼ cups"),
+    (L("olive oil", F(44), "ml", True), "olive oil — ≈ 44 ml"),
+    (L("sugar", F(5, 4), "kg"), "sugar — 1.25 kg"),
+    (L("water", F(2), "l"), "water — 2 l"),
+])
+def test_format_line_metric_and_approximate(line, text):
+    assert format_line(line) == text
