@@ -13,7 +13,10 @@ from shopping_list.core.models import Recipe
 from shopping_list.core.quantity import format_quantity
 from shopping_list.core.shopping import (Selection, ShoppingLine,
                                          build_shopping_list, format_line)
+from shopping_list.core.units import (DEFAULT_SYSTEM, SYSTEMS,
+                                      SYSTEM_SETTING_KEY)
 from shopping_list.storage.recipes import RecipeRepository
+from shopping_list.storage.settings import SettingsRepository
 from shopping_list.ui.library_view import NAME_ROLE
 
 EMPTY_SELECTION = "Add recipes to build your shopping list."
@@ -22,9 +25,14 @@ EMPTY_SELECTION = "Add recipes to build your shopping list."
 class ShoppingView(QWidget):
     status_message = Signal(str)
 
-    def __init__(self, repo: RecipeRepository, parent=None):
+    def __init__(self, repo: RecipeRepository,
+                 settings: SettingsRepository | None = None, parent=None):
         super().__init__(parent)
         self._repo = repo
+        self._settings = (settings if settings is not None
+                          else SettingsRepository(repo.conn))
+        saved = self._settings.get(SYSTEM_SETTING_KEY, DEFAULT_SYSTEM)
+        self._system = saved if saved in SYSTEMS else DEFAULT_SYSTEM
         self._selected: list[Selection] = []
         # Checked line key -> the quantity it had when checked.
         self._checked: dict[tuple, Fraction | None] = {}
@@ -140,8 +148,15 @@ class ShoppingView(QWidget):
         self._checked.clear()
         self._recompute()
 
+    def set_system(self, system: str) -> None:
+        if system not in SYSTEMS or system == self._system:
+            return
+        self._system = system
+        self._recompute(keep_checked=True)
+
     def copy_list(self) -> None:
-        lines = [l for l in build_shopping_list(self._selected)
+        lines = [l for l in build_shopping_list(
+                     self._selected, system=self._system)
                  if not self._is_checked(l)]
         n = len(lines)
         if n == 0:
@@ -232,7 +247,7 @@ class ShoppingView(QWidget):
         self._recompute(keep_checked=True)
 
     def _recompute(self, keep_checked: bool = False) -> None:
-        lines = build_shopping_list(self._selected)
+        lines = build_shopping_list(self._selected, system=self._system)
         if keep_checked:
             self._checked = {l.key: l.quantity for l in lines
                              if l.key in self._checked}
