@@ -84,3 +84,12 @@ def format_quantity(q: Fraction, exact: bool = False) -> str:
         return "<0.01"
     text = f"{h // 100}.{h % 100:02d}".rstrip("0").rstrip(".")
     return text
+
+
+def format_decimal(q: Fraction) -> str:
+    """Format a positive quantity as a decimal with up to 2 decimal places,
+    rounding half-up and trimming trailing zeros."""
+    hundredths = floor(q * 100 + Fraction(1, 2))
+    if hundredths % 100 == 0:
+        return str(hundredths // 100)
+    return f"{hundredths // 100}.{hundredths % 100:02d}".rstrip("0")
