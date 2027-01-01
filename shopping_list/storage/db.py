@@ -20,6 +20,12 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX ix_ingredients_recipe_id ON ingredients(recipe_id);
     """,
+    """
+    CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    """,
 ]
 
 
