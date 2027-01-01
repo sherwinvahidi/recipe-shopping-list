@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from fractions import Fraction
+from math import ceil
 
 from shopping_list.core.models import Recipe
 from shopping_list.core.names import name_key
@@ -12,12 +13,19 @@ PLURAL_UNITS = frozenset({"cup", "pint", "quart", "gallon"})
 
 
 @dataclass(frozen=True)
+class Selection:
+    recipe: Recipe
+    target_servings: int
+
+
+@dataclass(frozen=True)
 class ShoppingLine:
     key: tuple[str, str | None]
     display_name: str
     quantity: Fraction | None
     unit: str | None
     sources: tuple[str, ...]
+    exact_quantity: Fraction | None
 
 
 # An entry is (recipe index, position, ingredient name, recipe name).
@@ -41,11 +49,13 @@ def _sort_key(display_name: str, unit: str | None) -> tuple[str, str]:
     return display_name.casefold(), "" if unit is None else unit.casefold()
 
 
-def build_shopping_list(recipes: list[Recipe]) -> list[ShoppingLine]:
+def build_shopping_list(selections: list[Selection]) -> list[ShoppingLine]:
     # group key -> [quantity sum, displayed unit, entries]
     groups: dict[tuple[str, str | None], list] = {}
     to_taste: dict[str, list[_Entry]] = {}
-    for r, recipe in enumerate(recipes):
+    for r, sel in enumerate(selections):
+        recipe = sel.recipe
+        factor = Fraction(sel.target_servings, recipe.servings)
         for p, ing in enumerate(recipe.ingredients):
             nk = name_key(ing.name)
             entry: _Entry = (r, p, ing.name, recipe.name)
@@ -54,7 +64,7 @@ def build_shopping_list(recipes: list[Recipe]) -> list[ShoppingLine]:
                 continue
             unit_key, shown = _unit_parts(ing.unit)
             group = groups.setdefault((nk, unit_key), [Fraction(0), shown, []])
-            group[0] += ing.quantity
+            group[0] += ing.quantity * factor
             group[2].append(entry)
 
     def group_sort_key(key: tuple[str, str | None]) -> tuple[str, str]:
@@ -82,7 +92,12 @@ def build_shopping_list(recipes: list[Recipe]) -> list[ShoppingLine]:
     for key, total, shown, entries in lines_input:
         entries = sorted(entries, key=lambda e: (e[0], e[1]))
         sources = tuple(dict.fromkeys(e[3] for e in entries))
-        lines.append(ShoppingLine(key, entries[0][2], total, shown, sources))
+        exact = total
+        if key[1] is None and exact is not None:
+            quantity: Fraction | None = Fraction(ceil(exact))
+        else:
+            quantity = exact
+        lines.append(ShoppingLine(key, entries[0][2], quantity, shown, sources, exact))
     lines.sort(key=lambda l: _sort_key(l.display_name, l.unit))
     return lines
 

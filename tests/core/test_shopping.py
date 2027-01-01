@@ -2,12 +2,15 @@ import pytest
 from fractions import Fraction as F
 from shopping_list.core.importer import parse_csv_text
 from shopping_list.core.models import Ingredient as I, Recipe
-from shopping_list.core.shopping import ShoppingLine, build_shopping_list, format_line
+from shopping_list.core.shopping import (Selection, ShoppingLine,
+                                         build_shopping_list, format_line)
 from shopping_list.core.template import TEMPLATE_CSV
 
 def R(name, *ings): return Recipe(name, 2, list(ings))
-def texts(recipes): return [format_line(l) for l in build_shopping_list(recipes)]
-def L(name, q, unit): return ShoppingLine((name, unit), name, q, unit, ("A",))
+def S(recipe, target=None):
+    return Selection(recipe, recipe.servings if target is None else target)
+def texts(recipes): return [format_line(l) for l in build_shopping_list([S(r) for r in recipes])]
+def L(name, q, unit): return ShoppingLine((name, unit), name, q, unit, ("A",), q)
 
 def test_template_pancakes_alone():
     pancakes = parse_csv_text(TEMPLATE_CSV).to_recipes()[0]
@@ -15,8 +18,8 @@ def test_template_pancakes_alone():
                                  "milk — 1¼ cups", "salt", "sugar — 1 tbsp"]
 
 def test_same_name_and_unit_merge_across_case_and_alias():
-    lines = build_shopping_list([R("A", I("olive oil", F(2), "tbsp")),
-                                 R("B", I("Olive Oil", F(1), "tablespoon"))])
+    lines = build_shopping_list([S(R("A", I("olive oil", F(2), "tbsp"))),
+                                 S(R("B", I("Olive Oil", F(1), "tablespoon")))])
     assert [format_line(l) for l in lines] == ["olive oil — 3 tbsp"]
     assert lines[0].key == ("olive oil", "tbsp") and lines[0].sources == ("A", "B")
 
@@ -36,21 +39,21 @@ def test_counted_and_unit_never_merge():
         "garlic — 2", "garlic — 4 clove"]
 
 def test_to_taste_absorbed_into_quantified_line():
-    lines = build_shopping_list([R("A", I("salt", None, None)), R("B", I("Salt", F(1), "tsp"))])
+    lines = build_shopping_list([S(R("A", I("salt", None, None))), S(R("B", I("Salt", F(1), "tsp")))])
     assert [format_line(l) for l in lines] == ["salt — 1 tsp"]
     assert lines[0].key == ("salt", "tsp") and lines[0].sources == ("A", "B")
 
 def test_to_taste_absorbed_into_first_in_sort_order():
-    lines = build_shopping_list([R("A", I("milk", F(4), "tbsp"), I("milk", F(1), "cup")),
-                                 R("B", I("milk", None, None))])
+    lines = build_shopping_list([S(R("A", I("milk", F(4), "tbsp"), I("milk", F(1), "cup"))),
+                                 S(R("B", I("milk", None, None)))])
     assert [(l.unit, l.sources) for l in lines] == [("cup", ("A", "B")), ("tbsp", ("A",))]
 
 def test_to_taste_only_entries_become_one_line():
-    lines = build_shopping_list([R("A", I("pepper", None, None)), R("B", I("Pepper", None, "pinch"))])
-    assert lines == [ShoppingLine(("pepper", None), "pepper", None, None, ("A", "B"))]
+    lines = build_shopping_list([S(R("A", I("pepper", None, None))), S(R("B", I("Pepper", None, "pinch")))])
+    assert lines == [ShoppingLine(("pepper", None), "pepper", None, None, ("A", "B"), None)]
 
 def test_unknown_unit_groups_case_insensitively():
-    lines = build_shopping_list([R("A", I("garlic", F(2), "Clove")), R("B", I("garlic", F(1), "clove "))])
+    lines = build_shopping_list([S(R("A", I("garlic", F(2), "Clove"))), S(R("B", I("garlic", F(1), "clove ")))])
     assert [(l.key, l.quantity, l.unit) for l in lines] == [(("garlic", "clove"), F(3), "Clove")]
 
 def test_sorted_case_insensitively():
@@ -58,8 +61,8 @@ def test_sorted_case_insensitively():
         "apple — 2", "Banana — 3", "Zucchini — 1"]
 
 def test_sources_follow_selection_order_and_dedupe():
-    lines = build_shopping_list([R("B", I("egg", F(1), None)),
-                                 R("A", I("egg", F(2), None), I("eggs", F(1), None))])
+    lines = build_shopping_list([S(R("B", I("egg", F(1), None))),
+                                 S(R("A", I("egg", F(2), None), I("eggs", F(1), None)))])
     assert len(lines) == 1 and lines[0].quantity == F(4) and lines[0].sources == ("B", "A")
 
 def test_empty_selection():
@@ -89,9 +92,99 @@ def test_format_line(line, text):
 
 
 def test_unknown_unit_key_uses_unit_normalization():
-    lines = build_shopping_list([R("A", I("tomatoes", F(1), "Can.")),
-                                 R("B", I("tomatoes", F(2), "can"))])
+    lines = build_shopping_list([S(R("A", I("tomatoes", F(1), "Can."))),
+                                 S(R("B", I("tomatoes", F(2), "can")))])
     assert [format_line(l) for l in lines] == ["tomatoes — 3 Can"]
 
 def test_unknown_unit_display_collapses_whitespace():
     assert texts([R("A", I("beans", F(1), "big  can"))]) == ["beans — 1 big can"]
+
+
+def test_template_pancakes_scaled_to_six_servings():
+    pancakes = parse_csv_text(TEMPLATE_CSV).to_recipes()[0]  # base 4 servings
+    lines = build_shopping_list([S(pancakes, 6)])
+    assert [format_line(l) for l in lines] == [
+        "baking powder — 5¼ tsp", "egg — 2", "flour — 2¼ cups",
+        "milk — 1⅞ cups", "salt", "sugar — 1½ tbsp"]
+    egg = next(l for l in lines if l.display_name == "egg")
+    assert egg.quantity == F(2) and egg.exact_quantity == F(3, 2)
+    assert next(l for l in lines if l.display_name == "flour").quantity == F(9, 4)
+
+
+def test_template_pancakes_scaled_to_two_servings():
+    pancakes = parse_csv_text(TEMPLATE_CSV).to_recipes()[0]
+    lines = build_shopping_list([S(pancakes, 2)])
+    egg = next(l for l in lines if l.display_name == "egg")
+    assert format_line(egg) == "egg — 1"
+    assert egg.quantity == F(1) and egg.exact_quantity == F(1, 2)
+
+
+def test_scale_factor_is_exact_fraction():
+    r = Recipe("Oil", 3, [I("oil", F(1, 3), "cup")])
+    lines = build_shopping_list([S(r, 9)])
+    assert len(lines) == 1 and lines[0].quantity == F(1)
+    assert lines[0].exact_quantity == F(1) and format_line(lines[0]) == "oil — 1 cup"
+
+
+def test_extreme_target_servings_stay_exact():
+    big = Recipe("Big", 999, [I("flour", F(1, 3), "cup")])
+    single = Recipe("Single", 1, [I("egg", F(1), None)])
+    assert build_shopping_list([S(big, 1)])[0].quantity == F(1, 2997)
+    egg = build_shopping_list([S(single, 999)])[0]
+    assert egg.quantity == F(999) and egg.exact_quantity == F(999)
+
+
+def test_tiny_counted_amount_rounds_up_to_one():
+    r = Recipe("Tiny", 999, [I("egg", F(1, 2), None)])
+    line = build_shopping_list([S(r, 1)])[0]
+    assert line.exact_quantity == F(1, 1998)
+    assert line.quantity == F(1) and format_line(line) == "egg — 1"
+
+
+def test_counted_rounding_happens_after_summing():
+    a = Recipe("A", 2, [I("onion", F(1, 2), None)])
+    b = Recipe("B", 2, [I("onions", F(1, 2), None)])
+    lines = build_shopping_list([S(a), S(b)])
+    assert len(lines) == 1
+    assert lines[0].quantity == F(1) and lines[0].exact_quantity == F(1)
+    assert format_line(lines[0]) == "onion — 1"
+
+
+def test_counted_rounds_up_after_summing_fractional_total():
+    a = Recipe("A", 4, [I("egg", F(5, 4), None)])
+    b = Recipe("B", 4, [I("eggs", F(3, 2), None)])
+    lines = build_shopping_list([S(a), S(b)])
+    assert len(lines) == 1
+    assert lines[0].quantity == F(3) and lines[0].exact_quantity == F(11, 4)
+    assert format_line(lines[0]) == "egg — 3"
+
+
+def test_two_scaled_whole_counted_totals_are_not_rounded():
+    a = Recipe("A", 2, [I("onion", F(5, 4), None)])
+    b = Recipe("B", 2, [I("onions", F(5, 4), None)])
+    lines = build_shopping_list([S(a, 4), S(b, 4)])
+    assert len(lines) == 1
+    assert lines[0].quantity == F(5) and lines[0].exact_quantity == F(5)
+    assert format_line(lines[0]) == "onion — 5"
+
+
+def test_unit_lines_are_never_rounded():
+    r = Recipe("A", 4, [I("milk", F(1), "cup"), I("garlic", F(1), "clove")])
+    lines = {l.display_name: l for l in build_shopping_list([S(r, 6)])}
+    assert lines["milk"].quantity == F(3, 2) and lines["milk"].exact_quantity == F(3, 2)
+    assert lines["garlic"].quantity == F(3, 2) and lines["garlic"].exact_quantity == F(3, 2)
+
+
+def test_no_quantity_stays_none_when_scaled():
+    r = Recipe("A", 4, [I("salt", None, None)])
+    line = build_shopping_list([S(r, 6)])[0]
+    assert line.quantity is None and line.exact_quantity is None
+    assert format_line(line) == "salt"
+
+
+def test_scaled_recipe_to_taste_still_absorbs():
+    a = Recipe("A", 2, [I("salt", None, None)])
+    b = Recipe("B", 2, [I("Salt", F(1), "tsp")])
+    lines = build_shopping_list([S(a), S(b, 4)])
+    assert [format_line(l) for l in lines] == ["salt — 2 tsp"]
+    assert lines[0].sources == ("A", "B")
