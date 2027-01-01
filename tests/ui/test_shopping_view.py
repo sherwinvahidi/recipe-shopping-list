@@ -286,3 +286,32 @@ def test_whole_counted_total_has_no_exact_tooltip(qtbot):
     v.servings_spin(a).setValue(4); v.servings_spin(b).setValue(4)
     onion = item(v, "onion — 5")
     assert onion.toolTip() == "From: A, B"
+
+
+def test_base_servings_above_spin_range_clamps_target(qtbot):
+    repo, v, *_ = seeded(qtbot)
+    with repo.transaction():
+        big = repo.add(Recipe("Big", 1200, [I("egg", F(1200), None)]))
+    v.refresh_library(); v.add_recipe(big)
+    assert v.servings_spin(big).value() == 999
+    assert texts(v) == ["egg — 999"]
+
+
+def test_refresh_library_keeps_clamped_target_for_large_base(qtbot):
+    repo, v, *_ = seeded(qtbot)
+    with repo.transaction():
+        big = repo.add(Recipe("Big", 1200, [I("egg", F(1200), None)]))
+    v.refresh_library(); v.add_recipe(big)
+    v.refresh_library()
+    assert v.servings_spin(big).value() == 999
+    assert texts(v) == ["egg — 999"]
+
+
+def test_changing_servings_twice_keeps_checked_line(qtbot):
+    _, v, pancakes, _ = seeded(qtbot)
+    v.add_recipe(pancakes)
+    item(v, "milk — 1¼ cups").setCheckState(Qt.Checked)
+    v.servings_spin(pancakes).setValue(6)
+    v.servings_spin(pancakes).setValue(8)
+    milk = item(v, "milk — 2½ cups")
+    assert milk.checkState() == Qt.Checked and milk.font().strikeOut()

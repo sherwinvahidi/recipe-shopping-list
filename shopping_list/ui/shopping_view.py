@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
+from shopping_list.core.models import Recipe
 from shopping_list.core.quantity import format_quantity
 from shopping_list.core.shopping import (Selection, ShoppingLine,
                                          build_shopping_list, format_line)
@@ -99,8 +100,7 @@ class ShoppingView(QWidget):
             except KeyError:
                 removed.append(s.recipe.name)
                 continue
-            target = (s.target_servings if 1 <= s.target_servings <= 999
-                      else fresh.servings)
+            target = self._clamped_target(fresh, s.target_servings)
             kept.append(Selection(fresh, target))
         self._selected = kept
         if len(removed) == 1:
@@ -117,7 +117,8 @@ class ShoppingView(QWidget):
         if recipe_id in self.selected_ids():
             return
         recipe = self._repo.get(recipe_id)
-        self._selected.append(Selection(recipe, recipe.servings))
+        self._selected.append(
+            Selection(recipe, self._clamped_target(recipe, recipe.servings)))
         self._rebuild_selected()
         self._sync_add_buttons()
         self._recompute()
@@ -151,6 +152,13 @@ class ShoppingView(QWidget):
         self.status_message.emit(f"Copied {n} item{'' if n == 1 else 's'}")
 
     # --- internals ---
+    @staticmethod
+    def _clamped_target(recipe: Recipe, target: int) -> int:
+        """Clamp to the spin box's 1..999 range, falling back to base servings."""
+        if 1 <= target <= 999:
+            return target
+        return min(recipe.servings, 999)
+
     @staticmethod
     def _row_widget(*widgets: QWidget) -> QWidget:
         w = QWidget()
@@ -206,7 +214,7 @@ class ShoppingView(QWidget):
             self.selected_list.addItem(item)
             spin = QSpinBox()
             spin.setRange(1, 999)
-            spin.setValue(s.target_servings)
+            spin.setValue(self._clamped_target(r, s.target_servings))
             spin.valueChanged.connect(
                 lambda value, rid=r.id: self._set_servings(rid, value))
             self._servings_spins[r.id] = spin
