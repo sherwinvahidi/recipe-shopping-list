@@ -6,12 +6,13 @@ from fractions import Fraction
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QGuiApplication, QPalette
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QPushButton, QVBoxLayout,
-                               QWidget)
+                               QListWidgetItem, QPushButton, QSpinBox,
+                               QVBoxLayout, QWidget)
 
 from shopping_list.core.models import Recipe
-from shopping_list.core.shopping import (ShoppingLine, build_shopping_list,
-                                         format_line)
+from shopping_list.core.quantity import format_quantity
+from shopping_list.core.shopping import (Selection, ShoppingLine,
+                                         build_shopping_list, format_line)
 from shopping_list.storage.recipes import RecipeRepository
 from shopping_list.ui.library_view import NAME_ROLE
 
@@ -24,11 +25,12 @@ class ShoppingView(QWidget):
     def __init__(self, repo: RecipeRepository, parent=None):
         super().__init__(parent)
         self._repo = repo
-        self._selected: list[Recipe] = []
+        self._selected: list[Selection] = []
         # Checked line key -> the quantity it had when checked.
         self._checked: dict[tuple, Fraction | None] = {}
         self._add_buttons: dict[int, QPushButton] = {}
         self._remove_buttons: dict[int, QPushButton] = {}
+        self._servings_spins: dict[int, QSpinBox] = {}
 
         self.filter_edit = QLineEdit()
         self.filter_edit.setPlaceholderText("Filter recipes")
@@ -68,7 +70,7 @@ class ShoppingView(QWidget):
 
     # --- public API ---
     def selected_ids(self) -> list[int]:
-        return [r.id for r in self._selected]
+        return [s.recipe.id for s in self._selected]
 
     def add_button(self, recipe_id: int) -> QPushButton:
         return self._add_buttons[recipe_id]
@@ -76,25 +78,30 @@ class ShoppingView(QWidget):
     def remove_button(self, recipe_id: int) -> QPushButton:
         return self._remove_buttons[recipe_id]
 
+    def servings_spin(self, recipe_id: int) -> QSpinBox:
+        return self._servings_spins[recipe_id]
+
     def follow_replacements(self, replaced_ids: dict[int, int]) -> None:
         """Point selected recipes at the recipes that replaced them."""
-        seen: set[int] = set()
-        followed: list[Recipe] = []
-        for r in self._selected:
-            r.id = replaced_ids.get(r.id, r.id)
-            if r.id not in seen:
-                seen.add(r.id)
-                followed.append(r)
-        self._selected = followed
+        # Keyed by id so selections collapsing onto one recipe keep it once;
+        # the later selection's target servings win.
+        followed: dict[int, Selection] = {}
+        for s in self._selected:
+            s.recipe.id = replaced_ids.get(s.recipe.id, s.recipe.id)
+            followed[s.recipe.id] = Selection(s.recipe, s.target_servings)
+        self._selected = list(followed.values())
 
     def refresh_library(self) -> None:
-        kept: list[Recipe] = []
+        kept: list[Selection] = []
         removed: list[str] = []
-        for r in self._selected:
+        for s in self._selected:
             try:
-                kept.append(self._repo.get(r.id))
+                fresh = self._repo.get(s.recipe.id)
             except KeyError:
-                removed.append(r.name)
+                removed.append(s.recipe.name)
+                continue
+            target = self._clamped_target(fresh, s.target_servings)
+            kept.append(Selection(fresh, target))
         self._selected = kept
         if len(removed) == 1:
             self.status_message.emit(f"'{removed[0]}' was removed from the shopping list")
@@ -109,13 +116,16 @@ class ShoppingView(QWidget):
     def add_recipe(self, recipe_id: int) -> None:
         if recipe_id in self.selected_ids():
             return
-        self._selected.append(self._repo.get(recipe_id))
+        recipe = self._repo.get(recipe_id)
+        self._selected.append(
+            Selection(recipe, self._clamped_target(recipe, recipe.servings)))
         self._rebuild_selected()
         self._sync_add_buttons()
         self._recompute()
 
     def remove_recipe(self, recipe_id: int) -> None:
-        self._selected = [r for r in self._selected if r.id != recipe_id]
+        self._selected = [s for s in self._selected
+                          if s.recipe.id != recipe_id]
         self._rebuild_selected()
         self._sync_add_buttons()
         self._recompute()
@@ -143,17 +153,25 @@ class ShoppingView(QWidget):
 
     # --- internals ---
     @staticmethod
-    def _row_widget(button: QPushButton) -> QWidget:
+    def _clamped_target(recipe: Recipe, target: int) -> int:
+        """Clamp to the spin box's 1..999 range, falling back to base servings."""
+        if 1 <= target <= 999:
+            return target
+        return min(recipe.servings, 999)
+
+    @staticmethod
+    def _row_widget(*widgets: QWidget) -> QWidget:
         w = QWidget()
         lay = QHBoxLayout(w)
         lay.setContentsMargins(4, 0, 4, 0)
         lay.addStretch(1)
-        lay.addWidget(button)
+        for widget in widgets:
+            lay.addWidget(widget)
         return w
 
     def _attach(self, lst: QListWidget, item: QListWidgetItem,
-                button: QPushButton) -> None:
-        w = self._row_widget(button)
+                *widgets: QWidget) -> None:
+        w = self._row_widget(*widgets)
         item.setSizeHint(w.sizeHint())
         lst.setItemWidget(item, w)
 
@@ -187,20 +205,41 @@ class ShoppingView(QWidget):
 
     def _rebuild_selected(self) -> None:
         self._remove_buttons = {}
+        self._servings_spins = {}
         self.selected_list.clear()
-        for r in self._selected:
-            item = QListWidgetItem(f"{r.name} — serves {r.servings}")
+        for s in self._selected:
+            r = s.recipe
+            item = QListWidgetItem(r.name)
             item.setData(Qt.UserRole, r.id)
             self.selected_list.addItem(item)
+            spin = QSpinBox()
+            spin.setRange(1, 999)
+            spin.setValue(self._clamped_target(r, s.target_servings))
+            spin.valueChanged.connect(
+                lambda value, rid=r.id: self._set_servings(rid, value))
+            self._servings_spins[r.id] = spin
+            label = QLabel(f"serves {r.servings} by default")
             button = QPushButton("Remove")
             button.clicked.connect(lambda _=False, rid=r.id: self.remove_recipe(rid))
             self._remove_buttons[r.id] = button
-            self._attach(self.selected_list, item, button)
+            self._attach(self.selected_list, item, spin, label, button)
 
-    def _recompute(self) -> None:
+    def _set_servings(self, recipe_id: int, value: int) -> None:
+        self._selected = [
+            Selection(s.recipe, value) if s.recipe.id == recipe_id else s
+            for s in self._selected
+        ]
+        self._recompute(keep_checked=True)
+
+    def _recompute(self, keep_checked: bool = False) -> None:
         lines = build_shopping_list(self._selected)
-        # A check survives only while its line still asks for the same amount.
-        self._checked = {l.key: l.quantity for l in lines if self._is_checked(l)}
+        if keep_checked:
+            self._checked = {l.key: l.quantity for l in lines
+                             if l.key in self._checked}
+        else:
+            # A check survives only while its line still asks for the same amount.
+            self._checked = {l.key: l.quantity for l in lines
+                             if self._is_checked(l)}
         disabled = self.palette().color(QPalette.Disabled, QPalette.Text)
         self.list_widget.blockSignals(True)
         try:
@@ -209,7 +248,11 @@ class ShoppingView(QWidget):
                 item = QListWidgetItem(format_line(line))
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                 item.setData(Qt.UserRole, (line.key, line.quantity))
-                item.setToolTip("From: " + ", ".join(line.sources))
+                tip = "From: " + ", ".join(line.sources)
+                if line.quantity != line.exact_quantity:
+                    tip = (f"Exact: {format_quantity(line.exact_quantity)} · "
+                           + tip)
+                item.setToolTip(tip)
                 checked = self._is_checked(line)
                 item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
                 self._style(item, checked, disabled)
